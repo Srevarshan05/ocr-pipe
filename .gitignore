@@ -1,0 +1,9 @@
+.env
+__pycache__/
+*.pyc
+*.log
+
+# ignore uploaded documents
+data/uploads/*
+data/results/*
+data/temp/*

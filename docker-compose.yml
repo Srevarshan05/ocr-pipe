@@ -1,0 +1,212 @@
+# =============================================================================
+# OCR Backend — docker-compose.yml
+# Services: api, celery_worker, redis, flower
+# GPU: NVIDIA RTX 4050 (6GB VRAM) via NVIDIA Container Toolkit
+# Environment: WSL2 Ubuntu + Docker Desktop or Docker Engine
+# =============================================================================
+
+version: "3.9"
+
+# =============================================================================
+# NAMED VOLUMES
+# =============================================================================
+volumes:
+  # Shared between api and celery_worker:
+  #   /data/uploads  → uploaded document files
+  #   /data/results  → extracted JSON results
+  #   /data/temp     → intermediate images converted from PDFs
+  #   /data/models   → PaddleOCR-VL-1.5 model cache (downloaded once)
+  ocr_data:
+    driver: local
+
+  # Redis persistence — survives container restarts
+  redis_data:
+    driver: local
+
+# =============================================================================
+# NETWORKS
+# =============================================================================
+networks:
+  ocr_network:
+    driver: bridge
+
+# =============================================================================
+# SERVICES
+# =============================================================================
+services:
+
+  # ---------------------------------------------------------------------------
+  # REDIS — Task queue broker + result backend
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7.2-alpine
+    container_name: ocr_redis
+    restart: unless-stopped
+    networks:
+      - ocr_network
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"           # Exposed to host for debugging only
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # API — FastAPI application server
+  # Does NOT need GPU. Handles uploads, triggers batch, serves results.
+  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ocr_api
+    restart: unless-stopped
+    networks:
+      - ocr_network
+    depends_on:
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    volumes:
+      - ocr_data:/data                  # Shared data volume
+      - ./app:/app/app                  # Live reload during development
+    ports:
+      - "8000:8000"                     # Exposed to Windows host
+    command: >
+      uvicorn app.main:app
+      --host 0.0.0.0
+      --port 8000
+      --reload
+      --log-level info
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # CELERY WORKER — OCR processing worker
+  #
+  # CRITICAL SETTINGS:
+  #   concurrency=1    → Only ONE worker process allowed.
+  #                      RTX 4050 has 6GB VRAM. PaddleOCR-VL-1.5 uses ~4GB.
+  #                      Running 2 workers simultaneously = OOM crash.
+  #
+  #   --pool=solo      → Bypasses Celery's default prefork pool.
+  #                      Solo pool runs tasks in the main process directly,
+  #                      which is required for GPU models that cannot be
+  #                      safely forked across processes (CUDA context issue).
+  #
+  #   NVIDIA runtime   → Passes through RTX 4050 from WSL2 into container.
+  # ---------------------------------------------------------------------------
+  celery_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ocr_celery_worker
+    restart: unless-stopped
+    networks:
+      - ocr_network
+    depends_on:
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    volumes:
+      - ocr_data:/data                  # Same shared volume as api
+      - ./app:/app/app
+    command: >
+      celery -A app.core.celery_app worker
+      --loglevel=info
+      --concurrency=1
+      --pool=solo
+      --queues=ocr_queue
+      --hostname=ocr_worker@%h
+    # -------------------------------------------------------------------------
+    # GPU PASSTHROUGH CONFIGURATION
+    # Requires: nvidia-container-toolkit installed in WSL2
+    # Verify with: docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
+    # -------------------------------------------------------------------------
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      # Explicit GPU selection — use device 0 (only GPU in RTX 4050 laptop)
+      - NVIDIA_VISIBLE_DEVICES=0
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      # PaddlePaddle GPU flags
+      - FLAGS_fraction_of_gpu_memory_to_use=0.85
+      - FLAGS_gpu_memory_limit_mb=5120
+      # Prevent duplicate model loading across forked processes
+      - FLAGS_use_pinned_memory=1
+
+  # ---------------------------------------------------------------------------
+  # FLOWER — Celery task monitoring UI (optional but recommended)
+  # Access at: http://localhost:5555
+  # Shows: task queue, worker status, task history, retries
+  # ---------------------------------------------------------------------------
+  flower:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ocr_flower
+    restart: unless-stopped
+    networks:
+      - ocr_network
+    depends_on:
+      - redis
+      - celery_worker
+    env_file:
+      - .env
+    ports:
+      - "5555:5555"
+    command: >
+      celery -A app.core.celery_app flower
+      --port=5555
+      --broker=redis://redis:6379/0
+      --persistent=True
+      --db=/data/flower.db
+      --max_tasks=1000
+    volumes:
+      - ocr_data:/data
+
+# =============================================================================
+# NOTES FOR WSL2 SETUP
+# =============================================================================
+# Before running docker-compose up, verify the following in WSL2:
+#
+# 1. nvidia-smi                            → Should show RTX 4050
+# 2. docker run --rm --gpus all \
+#      nvidia/cuda:12.4.1-base-ubuntu22.04 \
+#      nvidia-smi                          → GPU visible inside Docker
+#
+# If nvidia-smi fails inside Docker:
+#   sudo apt-get install -y nvidia-container-toolkit
+#   sudo nvidia-ctk runtime configure --runtime=docker
+#   sudo systemctl restart docker
+#
+# Start all services:
+#   docker-compose up --build -d
+#
+# View worker logs (most important):
+#   docker-compose logs -f celery_worker
+#
+# Trigger batch manually:
+#   curl -X POST http://localhost:8000/start-batch-processing
+# =============================================================================

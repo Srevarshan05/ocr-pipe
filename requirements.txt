@@ -1,0 +1,101 @@
+# =============================================================================
+# OCR Backend — requirements.txt
+# Python 3.10 | CUDA 12.x | PaddlePaddle-GPU 2.6.2
+#
+# INSTALLATION ORDER MATTERS:
+#   paddlepaddle-gpu is installed separately in Dockerfile BEFORE this file
+#   to avoid pip resolver conflicts with paddleocr's own paddle dependency.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# WEB FRAMEWORK
+# -----------------------------------------------------------------------------
+fastapi==0.111.0
+uvicorn[standard]==0.30.1          # Includes uvloop + httptools for performance
+python-multipart==0.0.9            # Required for FastAPI file upload (UploadFile)
+starlette==0.37.2                  # FastAPI dependency — pinned for stability
+
+# -----------------------------------------------------------------------------
+# TASK QUEUE
+# -----------------------------------------------------------------------------
+celery==5.3.6
+redis==5.0.4                       # Python Redis client (used by Celery + app)
+flower==2.0.1                      # Celery monitoring UI
+
+# -----------------------------------------------------------------------------
+# DATABASE
+# SQLAlchemy for ORM. psycopg2-binary for PostgreSQL connection.
+# Alembic for migrations (if needed later).
+# -----------------------------------------------------------------------------
+sqlalchemy==2.0.30
+psycopg2-binary==2.9.9
+alembic==1.13.1
+
+# -----------------------------------------------------------------------------
+# CONFIGURATION
+# -----------------------------------------------------------------------------
+pydantic==2.7.1                    # FastAPI uses Pydantic v2
+pydantic-settings==2.3.1           # For Settings class with .env loading
+python-dotenv==1.0.1
+
+# -----------------------------------------------------------------------------
+# FILE HANDLING — PDF + IMAGE
+# -----------------------------------------------------------------------------
+pdf2image==1.17.0                  # PDF → PIL Image conversion (uses poppler-utils)
+Pillow==10.3.0                     # Image loading and manipulation
+opencv-python-headless==4.9.0.80   # Image preprocessing (headless = no GUI deps)
+
+# -----------------------------------------------------------------------------
+# OCR — PaddleOCR v3.x + PaddleOCR-VL-1.5
+#
+# paddleocr[doc-parser]  → Installs PaddleOCR with full document parsing support.
+#                           The [doc-parser] extra is REQUIRED for PaddleOCR-VL-1.5.
+#                           Without it, the PaddleOCRVL pipeline class is not available.
+#                           This pulls in layout analysis, table recognition, and
+#                           the VL model pipeline dependencies.
+#
+# transformers           → Required by PaddleOCR-VL-1.5 for the VL model backbone.
+# huggingface_hub        → Model download from HuggingFace (PaddlePaddle/PaddleOCR-VL-1.5)
+#
+# NOTE: paddlepaddle-gpu==3.2.0 is installed in Dockerfile via the official
+#       Paddle cu126 package index BEFORE this file runs.
+#       Do NOT add paddlepaddle-gpu here — pip will resolve from PyPI and
+#       silently install the CPU-only version, breaking GPU inference.
+# -----------------------------------------------------------------------------
+paddleocr[doc-parser]
+transformers==4.41.2
+huggingface_hub==0.23.2
+tokenizers==0.19.1
+sentencepiece==0.2.0
+safetensors==0.4.3
+
+# -----------------------------------------------------------------------------
+# NUMERICAL / ML UTILITIES
+# -----------------------------------------------------------------------------
+numpy==1.26.4                      # Must stay <2.0; PaddlePaddle 3.x still requires numpy 1.x
+scipy==1.13.1
+shapely==2.0.4                     # Required by PaddleOCR for polygon ops
+
+# -----------------------------------------------------------------------------
+# TEXT EXTRACTION UTILITIES
+# -----------------------------------------------------------------------------
+python-dateutil==2.9.0             # Flexible date string parsing
+regex==2024.5.15                   # Enhanced regex (handles Unicode, overlaps)
+
+# -----------------------------------------------------------------------------
+# LOGGING + MONITORING
+# -----------------------------------------------------------------------------
+loguru==0.7.2                      # Structured logging with rotation support
+
+# -----------------------------------------------------------------------------
+# HTTP CLIENT (for internal health checks, webhook notifications)
+# -----------------------------------------------------------------------------
+httpx==0.27.0
+
+# -----------------------------------------------------------------------------
+# UTILITIES
+# -----------------------------------------------------------------------------
+tenacity==8.3.0                    # Retry logic for flaky OCR inference
+ujson==5.10.0                      # Fast JSON serialization for API responses
+python-jose[cryptography]==3.3.0   # JWT auth (if needed later)
+passlib[bcrypt]==1.7.4             # Password hashing (if needed later)
